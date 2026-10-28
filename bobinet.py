@@ -902,10 +902,13 @@ def cmd_assemble(args) -> None:
             return uri_of.get((c["canonical"], c["type"]))
         return None
 
-    # claims
+    # claims. A claim IRI is the document, the section and the relation's
+    # position in that section's extraction, so it holds while other
+    # sections are re-extracted or other endpoints resolve differently, and
+    # claims from two documents under one --base never share an IRI.
     n_claim, skipped = 0, []
     for chunk in raw:
-        for rel in chunk["relations"]:
+        for k, rel in enumerate(chunk["relations"], 1):
             dom, rng, _ = prompts.PREDICATES[rel["predicate"]]
             s_uri = endpoint_uri(rel["subject"], dom.split("|"))
             o_uri = endpoint_uri(rel["object"], rng.split("|"))
@@ -914,7 +917,7 @@ def cmd_assemble(args) -> None:
                                 "reason": "endpoint did not resolve to a unique canonical entity"})
                 continue
             n_claim += 1
-            c_uri = CLAIM[f"c{n_claim:03d}"]
+            c_uri = CLAIM[f"{doc_slug}.{chunk['chunk_id']}.r{k}"]
             g_c = ds.graph(c_uri)
             pred = PRED_MAP[rel["predicate"]]
             g_c.add((s_uri, pred, o_uri))
@@ -1029,8 +1032,8 @@ def _validate_zoom(data: dict, pairs: list, chunk_text: str, person_names: set):
 def cmd_zoom(args) -> None:
     """Unfold coarse influence claims into an idea-level layer (fractalino T1):
     re-extract the named sections at claim granularity, assert each idea-level
-    statement in a unit graph of its own, materialize the graph/ideas layer,
-    and link every coarse influence claim to its units by fr:unfoldsTo in
+    statement in a claim graph of its own, materialize the graph/ideas layer,
+    and link every coarse influence claim to its zoom claims by fr:unfoldsTo in
     graph/zoom. Writes <name>-zoom.trig/.ttl as derived artifacts; the
     assembled <name>.trig is never touched."""
     from rdflib import Dataset, Graph, Literal, Namespace, URIRef
@@ -1217,14 +1220,16 @@ def cmd_zoom(args) -> None:
                 return hit
         return person_iri.get(key)
 
-    n_units, units_by_pair = 0, {}
-    attr_by_pair, attr_unit = {}, {}
+    # zoom claim IRIs follow the claim IRIs: document, section and the
+    # statement's position in that section's zoom extraction, marked z
+    n_zclaims, zclaims_by_pair = 0, {}
+    attr_by_pair, attr_claim, attr_first = {}, {}, {}
     borrowed = []   # statements dropped for reusing a concept the section never names
     for sid in targets:
         rec = raw.get(sid)
         if not rec:
             continue
-        for st in rec["statements"]:
+        for k, st in enumerate(rec["statements"], 1):
             if not 1 <= st["pair"] <= len(rec["pairs"]):
                 continue
             # the pair comes from the labels RECORDED at extraction time:
@@ -1245,11 +1250,11 @@ def cmd_zoom(args) -> None:
                 continue
             idea = idea_uri(st)
             stance = FR[st["stance"]]
-            n_units += 1
-            unit_uri = URIRef(ns.base + f"unit/u{n_units:03d}")
-            units_by_pair.setdefault(pair, []).append(unit_uri)
-            # C2: the unit graph holds exactly the idea-level statement
-            ds.graph(unit_uri).add((person, stance, idea))
+            n_zclaims += 1
+            z_uri = URIRef(ns.claim + f"{doc_slug}.{sid}.z{k}")
+            zclaims_by_pair.setdefault(pair, []).append(z_uri)
+            # C2: the claim graph holds exactly the idea-level statement
+            ds.graph(z_uri).add((person, stance, idea))
             # C3: the same statement, materialized into the level layer
             ideas_g.add((person, stance, idea))
             if st["ideaOriginator"]:
@@ -1258,48 +1263,50 @@ def cmd_zoom(args) -> None:
                     ideas_g.add((idea, FR.ideaOf, orig))
                     ent_g.add((idea, FR.ideaOf, orig))
                     attr_by_pair.setdefault(pair, []).append((idea, orig))
-            # the anchor is the unit graph itself: the unit IRI names the
+                    attr_first.setdefault((idea, orig), z_uri)
+            # the anchor is the claim graph itself: the claim IRI names the
             # graph holding exactly this statement, so membership carries the
-            # unit-to-statement link. Never classic reification (fractalino
+            # claim-to-statement link. Never classic reification (fractalino
             # D6); a flat projection for CONSTRUCT consumers is the view
             # builder's job (singleton properties, fractalino t1-queries).
-            zoom_g.add((unit_uri, FR.level, Literal(2)))
+            zoom_g.add((z_uri, FR.level, Literal(2)))
             # provenance, same contract as claim graphs
-            prov_g.add((unit_uri, RDF.type, KGX.Claim))
-            prov_g.add((unit_uri, PROV.value, Literal(st["evidence"])))
-            prov_g.add((unit_uri, PROV.wasQuotedFrom,
+            prov_g.add((z_uri, RDF.type, KGX.Claim))
+            prov_g.add((z_uri, PROV.value, Literal(st["evidence"])))
+            prov_g.add((z_uri, PROV.wasQuotedFrom,
                         URIRef(ns.doc + doc_slug + f"/section/{sid}")))
-            prov_g.add((unit_uri, KGX.confidence,
+            prov_g.add((z_uri, KGX.confidence,
                         Literal(f"{st['confidence']:.2f}", datatype=XSD.decimal)))
-            prov_g.add((unit_uri, KGX.evidenceVerified,
+            prov_g.add((z_uri, KGX.evidenceVerified,
                         Literal(bool(st["evidence_verified"]), datatype=XSD.boolean)))
-            prov_g.add((unit_uri, PROV.wasGeneratedBy, run_uri))
+            prov_g.add((z_uri, PROV.wasGeneratedBy, run_uri))
 
-    # attribution units: each idea's fr:ideaOf statement is itself a unit,
+    # attribution claims: each idea's fr:ideaOf statement is itself a claim,
     # unfolded by the same anchors as the stance statements that mention the
     # idea. Without this the attribution edge would count as base-level data
     # and pin every idea node onto the coarse map. Shared ideas yield one
-    # unit referenced from every pair that mentions them.
+    # claim referenced from every pair that mentions them, named after the
+    # first statement that attributed the idea.
     for pair, attrs in attr_by_pair.items():
         for idea, orig in dict.fromkeys(attrs):
-            u = attr_unit.get((idea, orig))
+            u = attr_claim.get((idea, orig))
             if u is None:
-                n_units += 1
-                u = URIRef(ns.base + f"unit/u{n_units:03d}")
-                attr_unit[(idea, orig)] = u
+                n_zclaims += 1
+                u = URIRef(str(attr_first[(idea, orig)]) + ".ideaOf")
+                attr_claim[(idea, orig)] = u
                 ds.graph(u).add((idea, FR.ideaOf, orig))
                 zoom_g.add((u, FR.level, Literal(2)))
-            if u not in units_by_pair[pair]:
-                units_by_pair[pair].append(u)
+            if u not in zclaims_by_pair[pair]:
+                zclaims_by_pair[pair].append(u)
 
     # coarse anchors: every claim asserting an unfolded edge links to the
-    # edge's units, wherever the claim was quoted from
+    # edge's zoom claims, wherever the claim was quoted from
     n_anchors = 0
-    for pair, unit_uris in units_by_pair.items():
+    for pair, z_uris in zclaims_by_pair.items():
         for claim in claims_by_pair.get(pair, []):
             n_anchors += 1
             zoom_g.add((claim, FR.level, Literal(1)))
-            for u in unit_uris:
+            for u in z_uris:
                 zoom_g.add((claim, FR.unfoldsTo, u))
 
     # the layer itself as a resource (C3), and edge labels for the fr: terms
@@ -1317,7 +1324,6 @@ def cmd_zoom(args) -> None:
 
     ds.bind("fr", FR)
     ds.bind("void", VOID)
-    ds.bind("unit", Namespace(ns.base + "unit/"))
 
     trig_path = out / (args.name + "-zoom.trig")
     ds.serialize(destination=str(trig_path), format="trig")
@@ -1336,7 +1342,7 @@ def cmd_zoom(args) -> None:
             print(f"  dropped [{b['section']}] {b['person']} {b['stance']} {b['idea']!r}: {b['reason']}")
     else:
         (out / "zoom-borrowed-terms.json").unlink(missing_ok=True)
-    print(f"{n_units} idea-level units over {len(units_by_pair)} edges, "
+    print(f"{n_zclaims} idea-level claims over {len(zclaims_by_pair)} edges, "
           f"{n_anchors} coarse claims anchored, {n_new_ideas} new idea concepts, "
           f"{len(borrowed)} statements dropped as borrowed terms")
 

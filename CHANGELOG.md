@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Claim IRIs are now constructed using the document name, the section and the position in that section
+
+### Fixed
+
+- Claims from two documents under one `--base` no longer share IRIs
+
 ## 0.2.0 – 2026-10-12
 
 The first public version.

@@ -56,15 +56,16 @@ more try. A claim still without its sentence is kept and marked
 `kgx:evidenceVerified false`.
 
 Each relation sits in its own named graph, so the provenance graph can
-describe it:
+describe it. The graph is named after the document, the section and the
+relation's position in that section:
 
 ```trig
-claim:c064 {
+claim:hayek-lines-of-influence.s08.r1 {
     dbr:Milton_Friedman  dbo:influencedBy  dbr:Friedrich_Hayek .
 }
 
 # in the provenance graph
-claim:c064  a kgx:Claim ;
+claim:hayek-lines-of-influence.s08.r1  a kgx:Claim ;
     kgx:confidence       0.90 ;
     kgx:evidenceVerified true ;
     prov:value           "What Friedman took from Hayek here was not a theorem. It was a demonstration of method" ;

@@ -73,7 +73,9 @@
 
 ## Provenance pattern (named graph per claim, TriG)
 # Each extracted relation is asserted inside its own named graph,
-# <BASE/claim/cNNN>, where BASE is the run's --base. In the provenance graph
+# <BASE/claim/DOC.SECTION.rN>, where BASE is the run's --base, DOC the
+# document's slug, SECTION the section id and N the relation's position in
+# that section's extraction. In the provenance graph
 # the claim graph IRI is described with:
 #   a kgx:Claim ;
 #   prov:value "verbatim evidence quote" ;
